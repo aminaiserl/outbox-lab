@@ -1,0 +1,36 @@
+package com.example.outboxlab.architecture
+
+import com.tngtech.archunit.core.importer.ImportOption
+import com.tngtech.archunit.junit.AnalyzeClasses
+import com.tngtech.archunit.junit.ArchTest
+import com.tngtech.archunit.lang.ArchRule
+import com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes
+import com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses
+
+/** Enforces the dependency rule of ADR-0002: domain ← application ← adapter. */
+@AnalyzeClasses(packages = ["com.example.outboxlab"], importOptions = [ImportOption.DoNotIncludeTests::class])
+class ArchitectureTest {
+
+    @ArchTest
+    val `domain is pure Kotlin`: ArchRule =
+        classes().that().resideInAPackage("..domain..")
+            .should().onlyDependOnClassesThat()
+            .resideInAnyPackage("..domain..", "java..", "kotlin..", "org.jetbrains.annotations..")
+
+    @ArchTest
+    val `application does not depend on adapters`: ArchRule =
+        noClasses().that().resideInAPackage("..application..")
+            .should().dependOnClassesThat().resideInAnyPackage("..adapter..", "..consumer..")
+
+    @ArchTest
+    val `application does not touch JDBC or the queue implementation`: ArchRule =
+        noClasses().that().resideInAPackage("..application..")
+            .should().dependOnClassesThat()
+            .resideInAnyPackage("java.sql..", "javax.sql..", "org.springframework.jdbc..")
+
+    @ArchTest
+    val `adapters do not depend on each other across directions`: ArchRule =
+        noClasses().that().resideInAPackage("..adapter.out..")
+            .should().dependOnClassesThat().resideInAPackage("..adapter.in..")
+            .allowEmptyShould(true)
+}

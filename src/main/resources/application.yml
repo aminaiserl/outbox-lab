@@ -1,0 +1,12 @@
+spring:
+  application:
+    name: outbox-lab
+  datasource:
+    url: jdbc:postgresql://localhost:5432/outbox
+    username: outbox
+    password: outbox
+    hikari:
+      # Set explicitly: pool exhaustion is a failure mode we will provoke on purpose
+      # (claim model (a) + hand-delivery, see docs/adr/0003 and 0004).
+      maximum-pool-size: 10
+      connection-timeout: 5000

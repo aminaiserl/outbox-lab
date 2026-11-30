@@ -1,0 +1,11 @@
+# Local Postgres for running the app by hand. Tests use Testcontainers instead.
+# No volume: lab data is disposable — `docker compose down` resets everything.
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: outbox
+      POSTGRES_USER: outbox
+      POSTGRES_PASSWORD: outbox
+    ports:
+      - "5432:5432"
