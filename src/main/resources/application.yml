@@ -18,3 +18,8 @@ outbox:
   polling:
     interval-ms: 1000
     batch-size: 100
+    dispatchers: 1
+  # Control experiments only (E5, E5b). Both must stay true for correct operation.
+  claim:
+    skip-locked: true
+    strict-ordering: true
