@@ -53,5 +53,7 @@ SQL (`FOR UPDATE SKIP LOCKED`, DB-side `now()`) and of flush/commit timing, whic
 - `@Transactional` is allowed on application services. Abstracting transactions behind a
   custom port is purist overhead for a lab.
 - How S2's trigger learns about a new event without the application layer depending on
-  Spring events is decided in Phase 5 (likely: the persistence adapter publishes a Spring
-  event on insert, and the `AfterCommitTrigger` adapter listens).
+  Spring events: the persistence adapter publishes an `OutboxEventAppended` Spring event on
+  insert (inside the business transaction), and the `AfterCommitTrigger` (S2) and
+  `NaiveAfterCommitPublisher` (S0) adapters listen with `@TransactionalEventListener(AFTER_COMMIT)`.
+- Crashes are simulated with named `CrashPoints` (package `faults`), usable by adapters only.

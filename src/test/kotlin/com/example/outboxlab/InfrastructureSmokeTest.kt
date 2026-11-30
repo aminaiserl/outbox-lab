@@ -8,7 +8,7 @@ import org.springframework.jdbc.core.simple.JdbcClient
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-@SpringBootTest
+@SpringBootTest(properties = ["outbox.strategy=none"])
 @Import(TestcontainersConfiguration::class)
 class InfrastructureSmokeTest(@Autowired private val jdbc: JdbcClient) {
 

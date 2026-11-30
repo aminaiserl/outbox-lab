@@ -7,6 +7,8 @@ import com.example.outboxlab.application.port.`in`.PlaceOrder
 import com.example.outboxlab.application.port.`in`.PlaceOrderCommand
 import com.example.outboxlab.consumer.VerifyingConsumer
 import org.awaitility.Awaitility.await
+import com.example.outboxlab.LabReset
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -32,7 +34,11 @@ class PollingNoLossTest(
     @Autowired private val cancelOrder: CancelOrder,
     @Autowired private val consumer: VerifyingConsumer,
     @Autowired private val jdbc: JdbcClient,
+    @Autowired private val lab: LabReset,
 ) {
+
+    @BeforeEach
+    fun reset() = lab.reset()
 
     @Test
     fun `S1 delivers every committed event exactly as committed, while writers are running`() {

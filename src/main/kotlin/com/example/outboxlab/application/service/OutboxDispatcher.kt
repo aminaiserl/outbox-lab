@@ -8,12 +8,18 @@ import com.example.outboxlab.application.port.out.OutboxEvent
 import com.example.outboxlab.application.port.out.QueueMessage
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
 /**
  * Dispatcher core, claim model (a) (ADR-0003): lock → send → mark → commit, all in one
  * transaction, so the DB connection is held for the whole send.
+ *
+ * A claim is always its own transaction (REQUIRES_NEW), never part of a caller's. This matters
+ * for the S2 after-commit listener: there the business transaction has committed but is still
+ * bound to the thread. Joining it puts the claim outside any controlled transaction — lost or
+ * committed by accident, depending on the pool's autocommit setting (ADR-0004, finding).
  *
  * Failure semantics:
  * - A failed *send* is caught here and recorded on the row (attempts, backoff, eventually
@@ -31,7 +37,7 @@ class OutboxDispatcher(
 
     private val log = LoggerFactory.getLogger(javaClass)
 
-    @Transactional
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     override fun dispatchBatch(limit: Int): DispatchResult {
         val claimed = outbox.claimBatch(limit)
         if (claimed.isEmpty()) return DispatchResult.EMPTY
@@ -39,7 +45,7 @@ class OutboxDispatcher(
         return DispatchResult(claimed.size, published, failed = claimed.size - published)
     }
 
-    @Transactional
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     override fun dispatchOne(eventId: UUID): Boolean {
         val event = outbox.claimOne(eventId) ?: return false
         return attempt(event)

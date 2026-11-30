@@ -17,8 +17,11 @@ object DeliveryInvariants {
         jdbc.sql("SELECT id FROM outbox_event WHERE status <> 'DEAD'").query(UUID::class.java).list().filterNotNull().toSet()
 
     /** Every committed event is consumed, or is DEAD — a visible loss by policy, never a silent one. */
+    fun lostEventIds(jdbc: JdbcClient, consumed: ConsumerSnapshot): Set<UUID> =
+        deliverableEventIds(jdbc) - consumed.distinctEventIds
+
     fun assertNoLoss(jdbc: JdbcClient, consumed: ConsumerSnapshot) {
-        val lost = deliverableEventIds(jdbc) - consumed.distinctEventIds
+        val lost = lostEventIds(jdbc, consumed)
         assertTrue(lost.isEmpty(), "${lost.size} committed events were never consumed: ${lost.take(5)}")
     }
 

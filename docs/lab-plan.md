@@ -62,6 +62,6 @@ drain time after a fault, HTTP latency, pool wait time.
 | 2 | Queue SPI + in-memory queue, dispatcher core (claim (a)), S1 poller, verifying consumer | ✅ |
 | 3 | Concurrency: N dispatchers, strict ordering, F7/F11/F12, E5/E5b controls | ✅ |
 | 4 | Retries, backoff, `DEAD`, poison policy decision (ADR-0006), `FaultInjectingQueue` | ✅ |
-| 5 | S2 hand-delivery + recovery poller, S0 baseline, fault points, F2/F8 | S2 invariants green, S0 loss demonstrated |
+| 5 | S2 hand-delivery + recovery poller, S0 baseline, fault points, F2/F8 | ✅ |
 | 6 | Micrometer metrics, experiment runner, run matrix, write up findings | Findings documented |
 | 7 | Optional: lease claim (b), `LISTEN/NOTIFY` trigger, cleanup, tracing | — |

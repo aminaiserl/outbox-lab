@@ -12,11 +12,15 @@ spring:
       connection-timeout: 5000
 
 outbox:
-  # Delivery strategy (ADR-0001): none | s1. s0/s2 arrive in Phase 5.
-  # "none" = no trigger runs; dispatch only when called explicitly (tests).
+  # Delivery strategy (ADR-0001):
+  #   s0   naive after-commit publish, no outbox reads (control group — loses events)
+  #   s1   polling dispatcher
+  #   s2   after-commit hand-delivery + slow recovery poller
+  #   none no trigger runs; dispatch only when called explicitly (tests)
   strategy: s1
   polling:
-    interval-ms: 1000
+    interval-ms: 1000            # S1 poller
+    recovery-interval-ms: 5000   # S2 recovery poller
     batch-size: 100
     dispatchers: 1
   # Capped exponential backoff, then DEAD (ADR-0006).

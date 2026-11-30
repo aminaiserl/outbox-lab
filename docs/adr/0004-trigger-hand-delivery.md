@@ -38,6 +38,14 @@ verify in Phase 5:
    and wait for another → stall until `connection-timeout`. Combined with ADR-0003 and a
    slow queue this should be easy to reproduce.
 3. A DB write in `AFTER_COMMIT` without `REQUIRES_NEW` is silently never committed.
+   **Phase 5 finding — only partly true** (`AfterCommitPropagationTest`): with the Spring
+   Boot/Hikari default `auto-commit: true`, the write joins the finished transaction, runs
+   in an implicit PostgreSQL transaction, and is then committed *by accident* when
+   `DataSourceTransactionManager` restores autocommit during cleanup (JDBC: enabling
+   autocommit commits pending work). With `auto-commit: false` it is rolled back when the
+   connection returns to the pool — the predicted silent loss. In both cases the write is
+   outside any transaction the code controls (no rollback on error, commit point depends on
+   pool config), so every claim runs in `REQUIRES_NEW` (`OutboxDispatcher`).
 
 `@Async` listener is a follow-up experiment (E10): it removes (1) and (2) but introduces an
 executor queue that can drop work — which the recovery poller must then cover.

@@ -154,7 +154,7 @@ class ClaimConcurrencyTest(
 
     // --- helpers -------------------------------------------------------------------------
 
-    private fun claims(props: ClaimProperties) = JdbcOutboxRepository(jdbc, json, props)
+    private fun claims(props: ClaimProperties) = JdbcOutboxRepository(jdbc, json, props) { }
 
     private fun place(): OrderId = placeOrder.place(PlaceOrderCommand("c", 100))
 

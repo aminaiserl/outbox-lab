@@ -34,6 +34,12 @@ class ArchitectureTest {
         noClasses().that().resideOutsideOfPackage("..consumer..")
             .should().dependOnClassesThat().resideInAPackage("..consumer..")
 
+    /** Crash points are lab instrumentation for adapters; the core must not know they exist. */
+    @ArchTest
+    val `domain and application do not depend on fault injection`: ArchRule =
+        noClasses().that().resideInAnyPackage("..domain..", "..application..")
+            .should().dependOnClassesThat().resideInAPackage("..faults..")
+
     @ArchTest
     val `adapters do not depend on each other across directions`: ArchRule =
         noClasses().that().resideInAPackage("..adapter.out..")
