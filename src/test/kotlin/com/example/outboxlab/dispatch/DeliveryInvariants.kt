@@ -12,8 +12,13 @@ object DeliveryInvariants {
     fun committedEventIds(jdbc: JdbcClient): Set<UUID> =
         jdbc.sql("SELECT id FROM outbox_event").query(UUID::class.java).list().filterNotNull().toSet()
 
+    /** Committed events that are supposed to reach the consumer: all but DEAD (ADR-0006). */
+    fun deliverableEventIds(jdbc: JdbcClient): Set<UUID> =
+        jdbc.sql("SELECT id FROM outbox_event WHERE status <> 'DEAD'").query(UUID::class.java).list().filterNotNull().toSet()
+
+    /** Every committed event is consumed, or is DEAD — a visible loss by policy, never a silent one. */
     fun assertNoLoss(jdbc: JdbcClient, consumed: ConsumerSnapshot) {
-        val lost = committedEventIds(jdbc) - consumed.distinctEventIds
+        val lost = deliverableEventIds(jdbc) - consumed.distinctEventIds
         assertTrue(lost.isEmpty(), "${lost.size} committed events were never consumed: ${lost.take(5)}")
     }
 

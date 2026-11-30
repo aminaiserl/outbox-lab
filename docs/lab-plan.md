@@ -14,7 +14,7 @@ Decisions live in [`adr/`](adr/). This file holds what we test, what we measure,
 | F6 | Dispatcher dies holding a claim | Lock released with connection | Claim model (ADR-0003) |
 | F7 | N concurrent dispatchers | No double claim | `SKIP LOCKED` (remove it as a control) |
 | F8 | Listener vs. recovery poller race (S2) | Exactly one sends | Shared claim primitive (ADR-0004) |
-| F9 | Poison event (`REJECT`) | `DEAD` after max attempts | Head-of-line blocking (ADR-0005) |
+| F9 | Poison event (`REJECT`) | `DEAD` after max attempts, successor released | Head-of-line blocking (ADR-0005), skip policy (ADR-0006) |
 | F10 | Queue `SLOW(ms)` | Throughput degrades gracefully? | Pool exhaustion, double connection hold |
 | F11 | Late-committing transactions | No skipped events | Why we never poll by high-water mark |
 | F12 | Retries / parallel workers vs. ordering | No violations with strict ordering | ADR-0005 (disable it as a control) |
@@ -50,7 +50,7 @@ drain time after a fault, HTTP latency, pool wait time.
 | E8 | S1 vs S2 | 1 | steady | F4 at 5 % | Duplicate rate ≈ 5 % for both — trigger irrelevant |
 | E9 | S1 (a) vs (b) | 3 | steady | F10 2 s | (a) exhausts pool; (b) gives lease-expiry duplicates |
 | E10 | S2 sync vs async | 1 | steady | F10 | Sync: HTTP latency + double-hold stall; async: dropped hand-offs |
-| E11 | S1 vs S2 | 1 | steady | F9 | Only the poisoned aggregate stalls |
+| E11 | S1 vs S2 | 1 | steady | F9 | Only the poisoned aggregate stalls, for ≈ sum of backoffs (51 s default); then 1 gap |
 | E12 | watermark vs status poller | 1 | 3 writers | F11 | Watermark poller loses events |
 
 ## Phases
@@ -61,7 +61,7 @@ drain time after a fault, HTTP latency, pool wait time.
 | 1 | Domain (`Order`), schema, atomic order+outbox write, ArchUnit rules | ✅ |
 | 2 | Queue SPI + in-memory queue, dispatcher core (claim (a)), S1 poller, verifying consumer | ✅ |
 | 3 | Concurrency: N dispatchers, strict ordering, F7/F11/F12, E5/E5b controls | ✅ |
-| 4 | Retries, backoff, `DEAD`, poison policy decision, `FaultInjectingQueue` | F3/F4/F9 tests green |
+| 4 | Retries, backoff, `DEAD`, poison policy decision (ADR-0006), `FaultInjectingQueue` | ✅ |
 | 5 | S2 hand-delivery + recovery poller, S0 baseline, fault points, F2/F8 | S2 invariants green, S0 loss demonstrated |
 | 6 | Micrometer metrics, experiment runner, run matrix, write up findings | Findings documented |
 | 7 | Optional: lease claim (b), `LISTEN/NOTIFY` trigger, cleanup, tracing | — |

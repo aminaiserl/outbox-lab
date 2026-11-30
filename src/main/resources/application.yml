@@ -19,6 +19,11 @@ outbox:
     interval-ms: 1000
     batch-size: 100
     dispatchers: 1
+  # Capped exponential backoff, then DEAD (ADR-0006).
+  retry:
+    base-delay-ms: 100
+    max-delay-ms: 30000
+    max-attempts: 10
   # Control experiments only (E5, E5b). Both must stay true for correct operation.
   claim:
     skip-locked: true

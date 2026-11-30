@@ -22,7 +22,7 @@ SELECT e.* FROM outbox_event e
        SELECT 1 FROM outbox_event older
         WHERE older.aggregate_id = e.aggregate_id
           AND older.aggregate_version < e.aggregate_version
-          AND older.status = 'PENDING')        -- DEAD handling: open, see below
+          AND older.status = 'PENDING')        -- DEAD does not block, see ADR-0006
  ORDER BY e.created_at
  LIMIT :n
  FOR UPDATE SKIP LOCKED;
@@ -46,9 +46,9 @@ as `PENDING` → `Cancelled#7` is not eligible. Only after A commits `PUBLISHED`
 
 - Parallelism exists only *across* aggregates.
 - **Head-of-line blocking:** a stuck `Placed#7` blocks every later event of order 7.
-- **Open question for Phase 4 — poison policy:** when `Placed#7` becomes `DEAD`, does
-  `Cancelled#7` stay blocked forever (order preserved, liveness lost) or get released
-  (liveness preserved, order broken)? There is no answer that keeps both.
+- **Poison policy:** when `Placed#7` becomes `DEAD`, does `Cancelled#7` stay blocked forever
+  (order preserved, liveness lost) or get released (liveness preserved, order broken)?
+  There is no answer that keeps both. Decided in ADR-0006: released (skip).
 - Duplicates stay in order (`Placed, Placed, Cancelled`) because the successor cannot go
   out until the predecessor is marked `PUBLISHED`.
 - Cost: an extra `NOT EXISTS` per candidate row; needs an index on

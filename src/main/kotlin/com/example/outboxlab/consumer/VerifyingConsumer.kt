@@ -14,6 +14,8 @@ import java.util.UUID
  *
  * - duplicate: an event id seen before (allowed, counted — at-least-once).
  * - ordering violation: a version lower than one already seen for the same aggregate.
+ * - gap: a version arrives while an earlier one of the same aggregate was never seen — what
+ *   the skip poison policy produces when a predecessor goes DEAD (ADR-0006).
  *
  * Loss and phantoms can only be judged against the database, so that check lives with
  * whoever knows what was committed (the tests, later the experiment runner).
@@ -29,18 +31,19 @@ class VerifyingConsumer(private val queue: InMemoryMessageQueue) : SmartLifecycl
     private var received = 0
     private var duplicates = 0
     private var orderingViolations = 0
+    private var gaps = 0
 
     @Volatile private var running = false
     private var thread: Thread? = null
 
     fun snapshot(): ConsumerSnapshot = synchronized(lock) {
-        ConsumerSnapshot(received, seen.toSet(), duplicates, orderingViolations)
+        ConsumerSnapshot(received, seen.toSet(), duplicates, orderingViolations, gaps)
     }
 
     /** For tests and experiment runs that share one application context. */
     fun reset() = synchronized(lock) {
         seen.clear(); highestVersion.clear()
-        received = 0; duplicates = 0; orderingViolations = 0
+        received = 0; duplicates = 0; orderingViolations = 0; gaps = 0
     }
 
     private fun record(message: QueueMessage) = synchronized(lock) {
@@ -51,6 +54,10 @@ class VerifyingConsumer(private val queue: InMemoryMessageQueue) : SmartLifecycl
             orderingViolations++
             log.warn("Ordering violation: {} v{} after v{}", message.aggregateId, message.aggregateVersion, highest)
         } else {
+            if (message.aggregateVersion > highest + 1) {
+                gaps++
+                log.warn("Gap: {} v{} after v{}", message.aggregateId, message.aggregateVersion, highest)
+            }
             highestVersion[message.aggregateId] = message.aggregateVersion
         }
     }
@@ -77,4 +84,5 @@ data class ConsumerSnapshot(
     val distinctEventIds: Set<UUID>,
     val duplicates: Int,
     val orderingViolations: Int,
+    val gaps: Int,
 )

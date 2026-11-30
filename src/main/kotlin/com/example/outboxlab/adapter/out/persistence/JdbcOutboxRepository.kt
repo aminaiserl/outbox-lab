@@ -12,6 +12,7 @@ import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
 import tools.jackson.databind.json.JsonMapper
 import java.sql.ResultSet
+import java.time.Duration
 import java.util.UUID
 
 /**
@@ -58,17 +59,18 @@ class JdbcOutboxRepository(
     }
 
     /**
-     * Eligibility shared by both claim paths (ADR-0004, ADR-0005). Under READ COMMITTED, an
-     * older sibling locked by another dispatcher is still seen as PENDING until that
-     * dispatcher commits, so its successor stays ineligible meanwhile.
-     * DEAD predecessors are not considered yet — poison policy is decided in Phase 4.
+     * Eligibility shared by both claim paths (ADR-0004, ADR-0005, ADR-0006). Under READ
+     * COMMITTED, an older sibling locked by another dispatcher is still seen as PENDING until
+     * that dispatcher commits, so its successor stays ineligible meanwhile. A PENDING sibling
+     * blocks even while it waits for its backoff; a DEAD one does not (poison policy: skip).
      */
     private val claimSelect = buildString {
         append(
             """
-            SELECT e.id, e.aggregate_id, e.aggregate_version, e.event_type, e.payload::text AS payload
+            SELECT e.id, e.aggregate_id, e.aggregate_version, e.event_type, e.payload::text AS payload, e.attempts
               FROM outbox_event e
              WHERE e.status = 'PENDING'
+               AND e.next_attempt_at <= now()
             """,
         )
         if (claim.strictOrdering) {
@@ -107,12 +109,40 @@ class JdbcOutboxRepository(
         check(updated == 1) { "Outbox event $eventId was not PENDING while claimed" }
     }
 
+    // clock_timestamp(), not now(): now() is the claim transaction's start, so after a slow
+    // send part of the backoff would already be used up when the lock is released (ADR-0006).
+    override fun markFailed(eventId: UUID, attempts: Int, retryAfter: Duration, error: String) {
+        val updated = jdbc.sql(
+            """
+            UPDATE outbox_event
+               SET attempts = :attempts, last_error = :error,
+                   next_attempt_at = clock_timestamp() + :delayMs * interval '1 millisecond'
+             WHERE id = :id AND status = 'PENDING'
+            """,
+        )
+            .param("id", eventId).param("attempts", attempts).param("error", error)
+            .param("delayMs", retryAfter.toMillis())
+            .update()
+        check(updated == 1) { "Outbox event $eventId was not PENDING while claimed" }
+    }
+
+    override fun markDead(eventId: UUID, attempts: Int, error: String) {
+        val updated = jdbc.sql(
+            """
+            UPDATE outbox_event SET status = 'DEAD', attempts = :attempts, last_error = :error
+             WHERE id = :id AND status = 'PENDING'
+            """,
+        ).param("id", eventId).param("attempts", attempts).param("error", error).update()
+        check(updated == 1) { "Outbox event $eventId was not PENDING while claimed" }
+    }
+
     private fun mapEvent(rs: ResultSet, @Suppress("UNUSED_PARAMETER") rowNum: Int) = OutboxEvent(
         id = rs.getObject("id", UUID::class.java),
         aggregateId = rs.getObject("aggregate_id", UUID::class.java),
         aggregateVersion = rs.getLong("aggregate_version"),
         eventType = rs.getString("event_type"),
         payload = rs.getString("payload"),
+        attempts = rs.getInt("attempts"),
     )
 
     private fun eventType(event: OrderEvent) = when (event) {

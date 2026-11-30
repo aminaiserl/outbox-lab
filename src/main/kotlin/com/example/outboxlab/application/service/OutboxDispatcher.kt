@@ -16,9 +16,9 @@ import java.util.UUID
  * transaction, so the DB connection is held for the whole send.
  *
  * Failure semantics:
- * - A failed *send* is caught here, so the transaction still commits: events already sent in
- *   this batch stay `PUBLISHED`, the failed one stays `PENDING`. The batch stops at the first
- *   failure — retry policy, attempts and backoff come in Phase 4.
+ * - A failed *send* is caught here and recorded on the row (attempts, backoff, eventually
+ *   DEAD — ADR-0006); the transaction still commits. The batch carries on with the next
+ *   event: it holds at most one event per aggregate, so nothing can overtake its predecessor.
  * - A failed *mark* or *commit* propagates and rolls back the whole batch: everything sent in
  *   it stays `PENDING` and will be sent again (F5). At-least-once, by design.
  */
@@ -26,6 +26,7 @@ import java.util.UUID
 class OutboxDispatcher(
     private val outbox: OutboxClaims,
     private val queue: MessageQueue,
+    private val retry: RetryPolicy,
 ) : DispatchOutbox {
 
     private val log = LoggerFactory.getLogger(javaClass)
@@ -34,33 +35,49 @@ class OutboxDispatcher(
     override fun dispatchBatch(limit: Int): DispatchResult {
         val claimed = outbox.claimBatch(limit)
         if (claimed.isEmpty()) return DispatchResult.EMPTY
-        var published = 0
-        for (event in claimed) {
-            if (!send(event)) return DispatchResult(claimed.size, published, failed = 1)
-            outbox.markPublished(event.id)
-            published++
-        }
-        return DispatchResult(claimed.size, published, failed = 0)
+        val published = claimed.count(::attempt)
+        return DispatchResult(claimed.size, published, failed = claimed.size - published)
     }
 
     @Transactional
     override fun dispatchOne(eventId: UUID): Boolean {
         val event = outbox.claimOne(eventId) ?: return false
-        if (!send(event)) return false
-        outbox.markPublished(event.id)
-        return true
+        return attempt(event)
     }
 
-    private fun send(event: OutboxEvent): Boolean =
+    /** Sends one claimed event and records the outcome on its row. True if sent. */
+    private fun attempt(event: OutboxEvent): Boolean {
+        val error = send(event) ?: run {
+            outbox.markPublished(event.id)
+            return true
+        }
+        val attempts = event.attempts + 1
+        val message = error.toString().take(MAX_ERROR_LENGTH)
+        if (retry.isExhausted(attempts)) {
+            log.error("Outbox event {} ({} v{}) is DEAD after {} attempts: {}", event.id, event.aggregateId, event.aggregateVersion, attempts, message)
+            outbox.markDead(event.id, attempts, message)
+        } else {
+            val delay = retry.delayAfter(attempts)
+            // Ambiguous failure: the queue may have stored it anyway (ACK_LOST). Retrying means
+            // a possible duplicate, never a loss.
+            log.warn("Send failed for outbox event {} ({} v{}), attempt {}, retry in {}: {}", event.id, event.aggregateId, event.aggregateVersion, attempts, delay, message)
+            outbox.markFailed(event.id, attempts, delay, message)
+        }
+        return false
+    }
+
+    /** Null on success, the failure otherwise. Only queue failures are caught — DB failures must roll back. */
+    private fun send(event: OutboxEvent): Exception? =
         try {
             queue.publish(
                 QueueMessage(event.id, event.aggregateId, event.aggregateVersion, event.eventType, event.payload),
             )
-            true
+            null
         } catch (e: Exception) {
-            // Ambiguous: the queue may have stored it anyway (ACK_LOST). Leaving the row
-            // PENDING means it will be re-sent — a possible duplicate, never a loss.
-            log.warn("Send failed for outbox event {} ({} v{}): {}", event.id, event.aggregateId, event.aggregateVersion, e.toString())
-            false
+            e
         }
+
+    private companion object {
+        const val MAX_ERROR_LENGTH = 1000
+    }
 }
