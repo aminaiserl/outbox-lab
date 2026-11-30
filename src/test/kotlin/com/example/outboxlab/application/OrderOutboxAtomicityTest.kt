@@ -22,8 +22,9 @@ import kotlin.test.assertFailsWith
 /**
  * F1 — the business write and the outbox write are atomic: both commit or neither does.
  * Checked from both directions: the business side fails, and the outbox side fails.
+ * No trigger runs, so rows stay PENDING and can be asserted.
  */
-@SpringBootTest
+@SpringBootTest(properties = ["outbox.strategy=none"])
 @Import(TestcontainersConfiguration::class)
 class OrderOutboxAtomicityTest(
     @Autowired private val placeOrder: PlaceOrder,

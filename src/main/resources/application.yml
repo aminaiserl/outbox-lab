@@ -10,3 +10,11 @@ spring:
       # (claim model (a) + hand-delivery, see docs/adr/0003 and 0004).
       maximum-pool-size: 10
       connection-timeout: 5000
+
+outbox:
+  # Delivery strategy (ADR-0001): none | s1. s0/s2 arrive in Phase 5.
+  # "none" = no trigger runs; dispatch only when called explicitly (tests).
+  strategy: s1
+  polling:
+    interval-ms: 1000
+    batch-size: 100

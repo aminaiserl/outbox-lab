@@ -28,6 +28,12 @@ class ArchitectureTest {
             .should().dependOnClassesThat()
             .resideInAnyPackage("java.sql..", "javax.sql..", "org.springframework.jdbc..")
 
+    /** The consumer is a measurement instrument; the system under test must not know it exists. */
+    @ArchTest
+    val `nothing depends on the verifying consumer`: ArchRule =
+        noClasses().that().resideOutsideOfPackage("..consumer..")
+            .should().dependOnClassesThat().resideInAPackage("..consumer..")
+
     @ArchTest
     val `adapters do not depend on each other across directions`: ArchRule =
         noClasses().that().resideInAPackage("..adapter.out..")

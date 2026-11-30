@@ -59,7 +59,7 @@ drain time after a fault, HTTP latency, pool wait time.
 |-------|---------|-----------|
 | 0 | Gradle, Boot, Flyway, Compose, Testcontainers smoke test, ADRs | ✅ |
 | 1 | Domain (`Order`), schema, atomic order+outbox write, ArchUnit rules | ✅ |
-| 2 | Queue SPI + in-memory queue, dispatcher core (claim (a)), S1 poller, verifying consumer | No-loss invariant green |
+| 2 | Queue SPI + in-memory queue, dispatcher core (claim (a)), S1 poller, verifying consumer | ✅ |
 | 3 | Concurrency: N dispatchers, strict ordering, F7/F11/F12, E5/E5b controls | Concurrency tests green |
 | 4 | Retries, backoff, `DEAD`, poison policy decision, `FaultInjectingQueue` | F3/F4/F9 tests green |
 | 5 | S2 hand-delivery + recovery poller, S0 baseline, fault points, F2/F8 | S2 invariants green, S0 loss demonstrated |

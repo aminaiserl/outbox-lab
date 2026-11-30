@@ -1,0 +1,30 @@
+package com.example.outboxlab.application.port.out
+
+import java.util.UUID
+
+/**
+ * Read/claim side of the outbox, used by the dispatcher. Every method MUST run inside the
+ * claim transaction: the row locks taken by [claimBatch]/[claimOne] are the claim, and they
+ * are held until that transaction ends (claim model (a), ADR-0003).
+ *
+ * Both claim methods apply the same eligibility rules (ADR-0004): the row is `PENDING`, no
+ * older event of the same aggregate is still pending (ADR-0005), and it is not locked by
+ * another dispatcher (`SKIP LOCKED`).
+ */
+interface OutboxClaims {
+    /** Locks up to [limit] eligible events, oldest first. At most one per aggregate. */
+    fun claimBatch(limit: Int): List<OutboxEvent>
+
+    /** Locks [eventId] if it is eligible right now; null if it is not (or someone else holds it). */
+    fun claimOne(eventId: UUID): OutboxEvent?
+
+    fun markPublished(eventId: UUID)
+}
+
+data class OutboxEvent(
+    val id: UUID,
+    val aggregateId: UUID,
+    val aggregateVersion: Long,
+    val eventType: String,
+    val payload: String,
+)
