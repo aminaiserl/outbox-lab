@@ -27,7 +27,8 @@ Decisions live in [`adr/`](adr/). This file holds what we test, what we measure,
 
 - **Correctness tests** (Testcontainers, deterministic fault points) assert invariants
   (no loss, no phantoms, no ordering violations), never timings.
-- **Measurements** (experiment runner, Phase 6) report numbers and assert nothing.
+- **Measurements** (experiment runner, Phase 6: `./gradlew experiment`) report numbers and assert nothing.
+  Results: [`experiment-results.md`](experiment-results.md); interpretation: [`findings.md`](findings.md).
 - Every experiment gets a written hypothesis *before* it is run.
 
 ## Experiment matrix
@@ -48,8 +49,8 @@ drain time after a fault, HTTP latency, pool wait time.
 | E6 | S2 | 1 | steady | F2 | 0 lost; affected latency ≈ recovery interval |
 | E7 | S1 vs S2 | 1 | steady | F3 for 30 s | Both drain; compare drain time |
 | E8 | S1 vs S2 | 1 | steady | F4 at 5 % | Duplicate rate ≈ 5 % for both — trigger irrelevant |
-| E9 | S1 (a) vs (b) | 3 | steady | F10 2 s | (a) exhausts pool; (b) gives lease-expiry duplicates |
-| E10 | S2 sync vs async | 1 | steady | F10 | Sync: HTTP latency + double-hold stall; async: dropped hand-offs |
+| E9 | S1 (a) vs (b) | 3 | steady | F10 2 s | (a) exhausts pool; (b) gives lease-expiry duplicates — *deferred to Phase 7* |
+| E10 | S2 sync vs async | 1 | steady | F10 | Sync: HTTP latency + double-hold stall (run as E10a ✅); async: dropped hand-offs — *Phase 7* |
 | E11 | S1 vs S2 | 1 | steady | F9 | Only the poisoned aggregate stalls, for ≈ sum of backoffs (51 s default); then 1 gap |
 | E12 | watermark vs status poller | 1 | 3 writers | F11 | Watermark poller loses events |
 
@@ -63,5 +64,5 @@ drain time after a fault, HTTP latency, pool wait time.
 | 3 | Concurrency: N dispatchers, strict ordering, F7/F11/F12, E5/E5b controls | ✅ |
 | 4 | Retries, backoff, `DEAD`, poison policy decision (ADR-0006), `FaultInjectingQueue` | ✅ |
 | 5 | S2 hand-delivery + recovery poller, S0 baseline, fault points, F2/F8 | ✅ |
-| 6 | Micrometer metrics, experiment runner, run matrix, write up findings | Findings documented |
-| 7 | Optional: lease claim (b), `LISTEN/NOTIFY` trigger, cleanup, tracing | — |
+| 6 | Micrometer metrics, experiment runner, run matrix, write up findings | ✅ ([findings](findings.md)) |
+| 7 | Optional: batched mark (findings #1), lease claim (b) + E9, async S2 + E10, `LISTEN/NOTIFY` trigger, cleanup, tracing | — |

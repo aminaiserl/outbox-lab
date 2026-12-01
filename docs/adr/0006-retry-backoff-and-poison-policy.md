@@ -43,6 +43,9 @@ and an unrelated poisoned event must not stall the others.
   Consumers must tolerate events for aggregates they have not seen.
 - Head-of-line blocking still exists *while* the predecessor is retrying: the aggregate is
   stalled for the sum of all backoffs (≈ 51 s with the defaults) before it is released.
+  **Phase 6 (E7, E11):** only with a poller much faster than the backoff. A retry happens at
+  the first poll *after* the backoff expires, so the effective delay is `max(backoff, poll
+  interval)`: measured 58 s under S1 (1 s) and 90 s under S2 (5 s recovery).
 - "No loss" now means: every committed event is consumed **or** is `DEAD`. `DEAD` rows are
   a visible, queryable loss by policy; they are replayed by resetting `status`, `attempts`
   and `next_attempt_at` (manually, no tooling in the lab).

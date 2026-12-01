@@ -30,13 +30,16 @@ send sees `PUBLISHED` and does nothing.
 **The listener runs synchronously on the request thread** (initial setting). Predictions to
 verify in Phase 5:
 
-1. Send latency is added to HTTP response latency.
+1. Send latency is added to HTTP response latency. **Confirmed (E1):** command p50 13.7 → 29.9 ms.
 2. **Double connection hold.** In `AFTER_COMMIT`, Spring has committed the business
    transaction but has *not yet released its connection*. The claim transaction
    (`REQUIRES_NEW`) needs a second connection. So each request briefly holds two
    connections; with 10 concurrent requests and a pool of 10, every request can hold one
    and wait for another → stall until `connection-timeout`. Combined with ADR-0003 and a
    slow queue this should be easy to reproduce.
+   **Confirmed (E10a):** 12 writers, pool 10, 20 ms sends → command p50 4965 ms (the 5 s
+   `connection-timeout`), 193 pool timeouts, 4 events/s; with 4 writers, normal. A cliff, not
+   a slope: under synchronous S2 the pool must exceed 2 × concurrent requests.
 3. A DB write in `AFTER_COMMIT` without `REQUIRES_NEW` is silently never committed.
    **Phase 5 finding — only partly true** (`AfterCommitPropagationTest`): with the Spring
    Boot/Hikari default `auto-commit: true`, the write joins the finished transaction, runs
