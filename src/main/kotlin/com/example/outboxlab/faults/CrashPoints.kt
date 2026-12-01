@@ -2,7 +2,9 @@ package com.example.outboxlab.faults
 
 import org.springframework.stereotype.Component
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Simulated crashes (ADR-0001: no real process kills — the in-memory queue would die with
@@ -15,20 +17,38 @@ import java.util.concurrent.atomic.AtomicInteger
 @Component
 class CrashPoints {
 
-    private val armed = ConcurrentHashMap<CrashPoint, AtomicInteger>()
+    private class Arming(val remaining: AtomicInteger?, val probability: Double)
+
+    private val armed = ConcurrentHashMap<CrashPoint, Arming>()
+    private val crashes = AtomicLong()
 
     /** The next [times] hits of [point] crash. */
     fun arm(point: CrashPoint, times: Int = 1) {
         require(times > 0)
-        armed[point] = AtomicInteger(times)
+        armed[point] = Arming(AtomicInteger(times), 1.0)
+    }
+
+    /** Every hit of [point] crashes with [probability], until disarmed (experiments, E0/E6). */
+    fun armRandomly(point: CrashPoint, probability: Double) {
+        require(probability in 0.0..1.0)
+        armed[point] = Arming(null, probability)
     }
 
     fun disarmAll() = armed.clear()
 
+    /** Crashes simulated so far. */
+    fun crashes(): Long = crashes.get()
+
     fun hit(point: CrashPoint) {
-        val remaining = armed[point] ?: return
-        if (remaining.getAndDecrement() > 0) throw SimulatedCrash(point)
-        armed.remove(point, remaining)
+        val arming = armed[point] ?: return
+        val crash = when (val remaining = arming.remaining) {
+            null -> ThreadLocalRandom.current().nextDouble() < arming.probability
+            else -> (remaining.getAndDecrement() > 0).also { if (!it) armed.remove(point, arming) }
+        }
+        if (crash) {
+            crashes.incrementAndGet()
+            throw SimulatedCrash(point)
+        }
     }
 }
 

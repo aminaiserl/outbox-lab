@@ -1,6 +1,8 @@
 package com.example.outboxlab.adapter.`in`.trigger
 
 import com.example.outboxlab.application.port.`in`.DispatchOutbox
+import io.micrometer.core.instrument.FunctionCounter
+import io.micrometer.core.instrument.MeterRegistry
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression
@@ -11,6 +13,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicLongArray
 
 @ConfigurationProperties("outbox.polling")
@@ -37,18 +40,37 @@ class PollingTrigger(
     private val dispatch: DispatchOutbox,
     private val props: PollingProperties,
     @Value("\${outbox.strategy}") strategy: String,
+    metrics: MeterRegistry,
 ) : SmartLifecycle {
 
     private val log = LoggerFactory.getLogger(javaClass)
     private val role = if (strategy == "s2") "recovery" else "poller"
     private val intervalMs = if (strategy == "s2") props.recoveryIntervalMs else props.intervalMs
     private val publishedByWorker = AtomicLongArray(props.dispatchers)
+    private val polls = AtomicLong()
+    private val emptyPolls = AtomicLong()
     private var executor: ScheduledExecutorService? = null
+
+    init {
+        // The atomics stay the source of truth (tests read them even where metrics export is
+        // off); Micrometer only exposes them. Tag `path` matches AfterCommitTrigger's.
+        FunctionCounter.builder("outbox.dispatch.published", this) { it.published().toDouble() }
+            .tag("path", role).register(metrics)
+        FunctionCounter.builder("outbox.poll", polls) { it.get().toDouble() }
+            .tag("path", role).tag("result", "any").register(metrics)
+        FunctionCounter.builder("outbox.poll", emptyPolls) { it.get().toDouble() }
+            .tag("path", role).tag("result", "empty").register(metrics)
+    }
 
     /** How many events each worker published. Lets tests check the workers actually competed. */
     fun publishedByWorker(): List<Long> = List(props.dispatchers) { publishedByWorker[it] }
 
     fun published(): Long = publishedByWorker().sum()
+
+    /** Batch claims issued, and how many of them found nothing to do (the cost of polling, E2). */
+    fun polls(): Long = polls.get()
+
+    fun emptyPolls(): Long = emptyPolls.get()
 
     /** One drain on the caller's thread, as worker 0 — for tests and experiments that need to step the poller. */
     fun runOnce() = tick(0)
@@ -57,6 +79,8 @@ class PollingTrigger(
         try {
             do {
                 val result = dispatch.dispatchBatch(props.batchSize)
+                polls.incrementAndGet()
+                if (result.claimed == 0) emptyPolls.incrementAndGet()
                 publishedByWorker.addAndGet(worker, result.published.toLong())
             } while (result.published == props.batchSize)
         } catch (e: Exception) {

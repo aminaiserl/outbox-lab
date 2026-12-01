@@ -7,6 +7,8 @@ import com.example.outboxlab.application.port.out.QueueMessage
 import com.example.outboxlab.faults.CrashPoint
 import com.example.outboxlab.faults.CrashPoints
 import com.example.outboxlab.faults.SimulatedCrash
+import io.micrometer.core.instrument.FunctionCounter
+import io.micrometer.core.instrument.MeterRegistry
 import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Component
@@ -28,10 +30,17 @@ import java.util.concurrent.atomic.AtomicLong
 class AfterCommitTrigger(
     private val dispatch: DispatchOutbox,
     private val crashPoints: CrashPoints,
+    metrics: MeterRegistry,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
     private val published = AtomicLong()
     private val notSent = AtomicLong()
+
+    init {
+        FunctionCounter.builder("outbox.dispatch.published", published) { it.get().toDouble() }
+            .tag("path", "listener").register(metrics)
+        FunctionCounter.builder("outbox.handoff.not.sent", notSent) { it.get().toDouble() }.register(metrics)
+    }
 
     /** Events this listener sent itself (the S2 listener-vs-recovery share, Phase 6). */
     fun published(): Long = published.get()
@@ -67,8 +76,17 @@ class AfterCommitTrigger(
 class NaiveAfterCommitPublisher(
     private val queue: MessageQueue,
     private val crashPoints: CrashPoints,
+    metrics: MeterRegistry,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
+    private val published = AtomicLong()
+    private val lost = AtomicLong()
+
+    init {
+        FunctionCounter.builder("outbox.dispatch.published", published) { it.get().toDouble() }
+            .tag("path", "naive").register(metrics)
+        FunctionCounter.builder("outbox.naive.lost", lost) { it.get().toDouble() }.register(metrics)
+    }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     fun onAppended(appended: OutboxEventAppended) {
@@ -76,7 +94,9 @@ class NaiveAfterCommitPublisher(
         try {
             crashPoints.hit(CrashPoint.AFTER_COMMIT_BEFORE_SEND)
             queue.publish(QueueMessage(e.id, e.aggregateId, e.aggregateVersion, e.eventType, e.payload))
+            published.incrementAndGet()
         } catch (failure: Exception) {
+            lost.incrementAndGet()
             log.error("S0: event {} is LOST ({})", e.id, failure.toString())
         }
     }
