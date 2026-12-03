@@ -15,7 +15,10 @@ import java.util.UUID
  * precondition). It records what arrived and counts anomalies; it never rejects anything.
  *
  * - duplicate: an event id seen before (allowed, counted — at-least-once).
- * - ordering violation: a version lower than one already seen for the same aggregate.
+ * - ordering violation: a *new* event whose version is lower than one already seen for the
+ *   same aggregate. Re-deliveries are only counted as duplicates: a consumer deduplicating by
+ *   event id drops them, so their position does not matter. (Under claim model (b) a stale
+ *   lease holder can re-send v1 after v2 went out — E9.)
  * - gap: a version arrives while an earlier one of the same aggregate was never seen — what
  *   the skip poison policy produces when a predecessor goes DEAD (ADR-0006).
  *
@@ -69,11 +72,11 @@ class VerifyingConsumer(private val queue: InMemoryMessageQueue, metrics: MeterR
 
     private fun record(message: QueueMessage) = synchronized(lock) {
         received++
-        if (seen.add(message.eventId)) {
-            receipts += Receipt(message.eventId, message.aggregateId, message.aggregateVersion, System.nanoTime())
-        } else {
+        if (!seen.add(message.eventId)) {
             duplicates++
+            return@synchronized
         }
+        receipts += Receipt(message.eventId, message.aggregateId, message.aggregateVersion, System.nanoTime())
         val highest = highestVersion[message.aggregateId] ?: 0
         if (message.aggregateVersion < highest) {
             orderingViolations++

@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicLongArray
@@ -74,6 +75,22 @@ class PollingTrigger(
 
     /** One drain on the caller's thread, as worker 0 — for tests and experiments that need to step the poller. */
     fun runOnce() = tick(0)
+
+    private val wakeQueued = AtomicBoolean()
+
+    /**
+     * Doorbell (E13): drain now instead of at the next tick. Wakes arriving while one is still
+     * queued collapse into it, so a burst of commits costs one extra drain, not one per commit.
+     */
+    fun wake() {
+        val pool = executor ?: return
+        if (wakeQueued.compareAndSet(false, true)) {
+            pool.execute {
+                wakeQueued.set(false)
+                tick(0)
+            }
+        }
+    }
 
     private fun tick(worker: Int) {
         try {

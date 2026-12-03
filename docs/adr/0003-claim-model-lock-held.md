@@ -43,4 +43,4 @@ Still true under (a):
   process dies between them), the row is still `PENDING` and will be sent again. Same for
   `ACK_LOST`. At-least-once is inherent; the consumer must deduplicate.
 
-Lease (b) remains an optional experiment (E9) for comparison.
+Lease (b) was implemented in Phase 7 as a switchable alternative: [ADR-0007](0007-lease-claim.md), measured in E9.

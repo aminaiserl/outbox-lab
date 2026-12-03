@@ -8,6 +8,7 @@ import com.example.outboxlab.adapter.out.persistence.OutboxBacklogMetrics
 import com.example.outboxlab.adapter.out.queue.FaultInjectingQueue
 import com.example.outboxlab.application.port.`in`.CancelOrder
 import com.example.outboxlab.application.port.`in`.PlaceOrder
+import com.example.outboxlab.application.service.LeaseOutboxDispatcher
 import com.example.outboxlab.consumer.VerifyingConsumer
 import com.example.outboxlab.faults.CrashPoints
 import io.micrometer.core.instrument.MeterRegistry
@@ -36,6 +37,7 @@ class Lab private constructor(private val context: ConfigurableApplicationContex
     val metrics: MeterRegistry = context.getBean(MeterRegistry::class.java)
     val poller: PollingTrigger? = context.getBeanProvider(PollingTrigger::class.java).ifAvailable
     val listener: AfterCommitTrigger? = context.getBeanProvider(AfterCommitTrigger::class.java).ifAvailable
+    val leaseDispatcher: LeaseOutboxDispatcher? = context.getBeanProvider(LeaseOutboxDispatcher::class.java).ifAvailable
 
     fun counter(name: String, vararg tags: String): Double =
         metrics.find(name).tags(*tags).functionCounter()?.count()

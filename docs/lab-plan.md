@@ -49,10 +49,13 @@ drain time after a fault, HTTP latency, pool wait time.
 | E6 | S2 | 1 | steady | F2 | 0 lost; affected latency ≈ recovery interval |
 | E7 | S1 vs S2 | 1 | steady | F3 for 30 s | Both drain; compare drain time |
 | E8 | S1 vs S2 | 1 | steady | F4 at 5 % | Duplicate rate ≈ 5 % for both — trigger irrelevant |
-| E9 | S1 (a) vs (b) | 3 | steady | F10 2 s | (a) exhausts pool; (b) gives lease-expiry duplicates — *deferred to Phase 7* |
-| E10 | S2 sync vs async | 1 | steady | F10 | Sync: HTTP latency + double-hold stall (run as E10a ✅); async: dropped hand-offs — *Phase 7* |
+| E9 | S1 (a) vs (b) | 8 | burst | F10 300 ms | (a) exhausts pool; (b) gives lease-expiry duplicates — run ✅: (a) did not exhaust; lease < batch = livelock |
+| E10 | S2 sync vs async | 1 | burst | F10 | Sync: HTTP latency + double-hold stall (E10a ✅); async: dropped hand-offs, recovered (E10b ✅) |
 | E11 | S1 vs S2 | 1 | steady | F9 | Only the poisoned aggregate stalls, for ≈ sum of backoffs (51 s default); then 1 gap |
 | E12 | watermark vs status poller | 1 | 3 writers | F11 | Watermark poller loses events |
+| E13 | S1 vs S1 + NOTIFY vs S2 | 1 | steady | none | Doorbell gives S1 near-S2 latency |
+| E14 | S1 per-row vs batched mark | 1 | steady, burst | none | Batching removes the N-round-trip ceiling |
+| E15 | S1 | 1 | steady | F15: 300 000 PUBLISHED rows | No effect on poll latency (partial index) |
 
 ## Phases
 
@@ -65,4 +68,4 @@ drain time after a fault, HTTP latency, pool wait time.
 | 4 | Retries, backoff, `DEAD`, poison policy decision (ADR-0006), `FaultInjectingQueue` | ✅ |
 | 5 | S2 hand-delivery + recovery poller, S0 baseline, fault points, F2/F8 | ✅ |
 | 6 | Micrometer metrics, experiment runner, run matrix, write up findings | ✅ ([findings](findings.md)) |
-| 7 | Optional: batched mark (findings #1), lease claim (b) + E9, async S2 + E10, `LISTEN/NOTIFY` trigger, cleanup, tracing | — |
+| 7 | Optional: batched mark (findings #1), lease claim (b) + E9, async S2 + E10, `LISTEN/NOTIFY` trigger, cleanup, tracing | ✅ except tracing ([findings](findings.md#phase-7-the-follow-ups)) |

@@ -40,7 +40,7 @@ nothing; the comparisons between variants do.**
 | E10a double hold | ✅ confirmed, emphatically | 12 writers: commands take 5 s (= connection-timeout), 193 pool timeouts, 4 ev/s |
 | E11 poison | ✅ isolation · ⚠️ duration | Others unaffected, 1 gap; stall 58 s (S1) / 90 s (S2), not 51 s |
 | E12 watermark | ✅ confirmed | The watermark poller missed 61 of 1200 events (≈ every late commit); the status poller missed 0 |
-| E9, E10 async | — deferred | They need lease claim (b) and an async listener (Phase 7) |
+| E9, E10 async | → Phase 7 | See [Phase 7](#phase-7-the-follow-ups) below |
 
 ## The cross-cutting finding: a poll costs one round trip per event
 
@@ -162,4 +162,123 @@ almost exactly: with a 50 ms poll, a 300 ms hold is always overtaken. This is F1
 3. **ADR-0006**: the time to DEAD depends on the poll interval, not only on the backoff (E7, E11).
 4. **S2 recovery interval**: too slow, and every failure costs seconds, twice per aggregate (E6).
    Too fast, and it competes with the listener (E4). The default of 5 s is defensible. 50 ms is not.
-5. Open: the E8 duplicate excess (re-run with more events); E9 and async E10 (Phase 7).
+5. Open: the E8 duplicate excess (re-run with more events). E9 and async E10: see Phase 7 below.
+
+---
+
+# Phase 7: the follow-ups
+
+Run 2026-12-01 with `./gradlew experiment --tests '*ExperimentMatrix.e09*' …` (E9, E10b, E13–E15).
+Raw tables: [`experiment-results.md`](experiment-results.md).
+
+**The machine was about 2.5× slower than during Phase 6.** Other load on the host meant one
+dispatcher with the per-row mark reached 44 ev/s here, against 108 in Phase 6 E3. So Phase 7
+numbers can't be compared with Phase 6 numbers, only with each other within one experiment,
+where every variant ran minutes apart under the same conditions.
+
+## Summary
+
+| | Verdict | One line |
+|---|---|---|
+| E14 batched mark | ✅ confirmed | Burst: 44 → 64 ev/s (now writer-bound), p50 15.9 s → 0.33 s; steady S1 1 s: p50 11.2 s → 1.2 s |
+| E9 lock vs lease | ❌ two predictions wrong | Lease 2 s against a 3 s batch is a livelock, not "tail duplicates": 1981 dup, never drained. (a) did not exhaust the pool |
+| E10b async hand-off | ✅ confirmed | cmd p50 5046 → 161 ms, pool timeouts 221 → 0; 414 dropped hand-offs, all recovered, 0 lost |
+| E13 NOTIFY doorbell | ✅ latency · ⚠️ cost | S1 1 s p50 1301 → 160 ms, p99 below S2's; but cmd p50 +37 ms, not "one NOTIFY" |
+| E15 table growth | ✅ confirmed | 300 000 PUBLISHED rows: claim reads 1 index page; latency differences change sign between runs |
+| Tracing | — not done | No tracing backend in the lab to look at traces with |
+
+### E14: batching the mark
+Findings #1, implemented as `outbox.dispatch.batch-mark` (default on) in `OutboxDispatcher`. Sends
+happen one by one inside the claim transaction. Then a single `UPDATE … WHERE id IN (:ids)` marks
+the batch before the commit. Claim model (a)'s guarantee is unchanged: everything commits or
+rolls back together.
+
+- **Burst, S1 100 ms**: throughput rose from 44 to 64 ev/s. 64 is what 8 writers produce at
+  cmd p50 114 ms, so the dispatcher is no longer the bottleneck. With a dispatcher that keeps up,
+  there is no backlog: **p50 15.9 s → 0.33 s, p99 19.0 s → 0.99 s**.
+- **Steady, S1 1 s**: on this slow day the per-row dispatcher managed only 26 of the offered 40
+  ev/s, so it fell behind (p50 11.2 s). With batching it kept up (p50 1.2 s). The predicted ≈ 0.6 s
+  did not appear. The poll period is 1 s plus the poll itself, and a poll is still one claim, N
+  in-memory sends and a commit on a slow machine. E13's S1 1 s variant, also batched, gives the
+  same 1.3 s.
+
+This was the largest gain in the lab, as predicted, and it costs nothing in guarantees.
+
+### E9: claim model (a) lock vs (b) lease, slow queue
+8 dispatchers, batches of 10, 300 ms per send, so a batch takes 3 s.
+
+- **(a) lock: no pool exhaustion.** The prediction ("8 + 4 > 10, commands wait seconds") was
+  wrong arithmetic. 8 dispatchers each hold one connection and leave 2 free. The writers'
+  transactions last tens of milliseconds, so 4 writers share 2 connections with a worst wait of
+  145 ms. (a) starves the business only when dispatchers ≥ pool size, the same cliff shape E10a
+  showed. Throughput was 19 ev/s, near the ceiling of 8 × 10 / 3 s ≈ 27.
+- **(b) lease 2 s: livelock.** I expected only the tail of each batch to expire. But the mark
+  runs once, *after the whole batch*, at about 3 s, so every row's lease has expired by then. With
+  8 dispatchers polling every 100 ms, almost every expired row is re-leased by someone else, sent
+  again, and lost again at that dispatcher's own end-of-batch mark. The result was 2001 leases
+  lost and 1981 duplicates. Throughput fell to 8 ev/s and the run did not drain in 90 s. The 8
+  "lost" events were only undelivered when the run timed out: blocked v2s behind v1s that never
+  got marked. They were not truly lost. **A lease shorter than a batch is not a degraded mode.
+  It is a failure mode.**
+- **(b) lease 10 s**: 0 duplicates, the same 19 ev/s as (a), and slightly faster commands
+  (cmd p99 84 vs 146 ms, pool wait max 59 vs 145 ms). That is the expected benefit of not holding
+  connections, but it is small here, because (a) had spare connections.
+- No ordering violations in any variant. Re-sends of v1 after v2 count as duplicates (ADR-0007).
+
+Consequence for ADR-0007: the lease must exceed *batch size × worst send time*, with margin.
+Alternatively, the mark could be per event under (b), at the cost E14 just removed. (a) remains
+the default. (b) pays off only when the dispatcher count approaches the pool size.
+
+### E10b: asynchronous S2 hand-off
+`outbox.handoff.mode=async`: 2 threads and a 100-slot queue, and rejected work is dropped. Same
+load as E10a (12 writers, pool 10, 20 ms sends).
+
+- Sync reproduced E10a: cmd p50 5046 ms, 221 pool timeouts, 44 failed commands.
+- Async: **cmd p50 161 ms, 0 pool timeouts, 0 failed commands**. The double hold is gone.
+- As predicted, the 2 workers could not keep up. 414 hand-offs were dropped and the listener
+  delivered only 11.8 %. The recovery poller delivered the rest, so 0 were lost. Delivery p50 was
+  7.4 s, against sync's 5.1 s, which was itself inflated by the stall.
+
+Under overload, async S2 degrades to S1 with a 5 s interval, and the business stays healthy.
+Sync S2 degrades by taking the business down. Async is the right default for S2 whenever the
+writers can approach the pool size.
+
+### E13: LISTEN/NOTIFY doorbell for S1
+`outbox.notify.enabled`: `append` issues `pg_notify` in the business transaction. PostgreSQL
+delivers the notification only on commit, so a rollback rings no bell. `NotifyDoorbell` holds one
+connection in `LISTEN` and calls `PollingTrigger.wake()`.
+
+- S1 1 s: p50 1301 → **160 ms**, p99 2717 → **476 ms**. That p99 beats S2 (758 ms), whose tail
+  includes recovery-poller deliveries.
+- Polls rose from 0.8 to 9.9/s, about one per commit-burst. Wakes collapse while a poll runs.
+- **The cost was larger than predicted:** cmd p50 65 → 102 ms. `NOTIFY` takes a global lock at
+  commit, so concurrent commits queue behind each other. At 40 commits/s on a slow database that
+  is visible. That is why it stays opt-in.
+
+A 1 s safety-net poll plus a doorbell gives most of S2's latency without S2's hand-off on the
+request thread. The price is a dedicated connection and serialised commits.
+
+### E15: table growth (F15)
+The first run reported "not drained". That was a harness bug: the drain check counted the 300 000
+seeded rows as deliverable. After the fix (rows that exist before the load are excluded), the
+rerun added the claim query's plan:
+
+| | p50 / p99 ms (run 1) | p50 / p99 ms (run 2) | claim plan (run 2) | pages read |
+|---|---|---|---|---|
+| empty table | 206 / 508 | 247 / 1923 | bitmap heap scan | 5 |
+| 300 000 PUBLISHED | 281 / 1009 | 224 / 1027 | index scan on `outbox_event_pending_created_idx` | 1 |
+
+The latency difference changes sign between runs, so it is noise. The plan settles the question:
+the partial index contains only PENDING rows, so the claim reads one page whatever the table
+holds. Growth costs disk and vacuum, not poll latency. `OutboxPurger`
+(`outbox.cleanup.enabled`, batched `DELETE` of PUBLISHED rows older than the retention) is
+housekeeping, not a performance fix. (The `lost` counter in the raw output counts the seeded rows
+too; E15 does not report it.)
+
+## What changes because of Phase 7
+
+1. **Batched mark is on by default.** This is the main result of the lab.
+2. **ADR-0007**: the lease must cover a whole batch. Shorter is a livelock, not a few duplicates.
+3. **ADR-0004**: run S2's hand-off asynchronously whenever concurrency can approach the pool size.
+4. A **doorbell** is the cheap alternative to S2 when commit throughput can afford `NOTIFY`.
+5. Cleanup is for disk, not speed.

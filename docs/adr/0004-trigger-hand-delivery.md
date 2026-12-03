@@ -52,6 +52,10 @@ verify in Phase 5:
 
 `@Async` listener is a follow-up experiment (E10): it removes (1) and (2) but introduces an
 executor queue that can drop work — which the recovery poller must then cover.
+**Confirmed (E10b, Phase 7)**, as `outbox.handoff.mode=async` (bounded pool, dropping on
+overflow): under E10a's load, command p50 5046 → 161 ms, pool timeouts 221 → 0; 414 hand-offs
+were dropped and the recovery poller delivered them, 0 lost. Async is the recommended mode
+whenever concurrent requests can approach the pool size.
 
 **Interaction with strict ordering (ADR-0005):** if the listener for `Cancelled#7` finds
 `Placed#7` still pending, `Cancelled#7` is not eligible; the listener does nothing and the

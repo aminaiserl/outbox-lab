@@ -2,7 +2,9 @@ package com.example.outboxlab.adapter.out.persistence
 
 import com.example.outboxlab.application.port.out.OutboxClaims
 import com.example.outboxlab.application.port.out.OutboxEvent
+import com.example.outboxlab.application.port.out.OutboxLeases
 import com.example.outboxlab.application.port.out.OutboxRepository
+import com.example.outboxlab.application.port.out.OutboxRetention
 import com.example.outboxlab.domain.OrderCancelled
 import com.example.outboxlab.domain.OrderEvent
 import com.example.outboxlab.domain.OrderPlaced
@@ -11,6 +13,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
+import org.springframework.transaction.annotation.Propagation
+import org.springframework.transaction.annotation.Transactional
 import tools.jackson.databind.json.JsonMapper
 import java.sql.ResultSet
 import java.time.Duration
@@ -29,6 +33,18 @@ data class ClaimProperties(
 )
 
 /**
+ * LISTEN/NOTIFY doorbell (Phase 7, E13). When enabled, every append also sends `NOTIFY` on
+ * [channel] inside the business transaction; PostgreSQL delivers it at commit, and only then
+ * (a rolled-back write rings no bell). Opt-in, so the other experiments run without it:
+ * NOTIFY serialises committing transactions on a global lock.
+ */
+@ConfigurationProperties("outbox.notify")
+data class NotifyProperties(
+    val enabled: Boolean = false,
+    val channel: String = "outbox_event",
+)
+
+/**
  * Published (as a Spring application event) for every appended outbox row, inside the
  * business transaction. This is how the S0/S2 after-commit triggers learn about new events
  * without the application layer depending on Spring events (ADR-0002): only adapters see it.
@@ -43,7 +59,8 @@ class JdbcOutboxRepository(
     private val json: JsonMapper,
     claim: ClaimProperties,
     private val events: ApplicationEventPublisher,
-) : OutboxRepository, OutboxClaims {
+    private val notify: NotifyProperties,
+) : OutboxRepository, OutboxClaims, OutboxLeases, OutboxRetention {
 
     init {
         if (!claim.skipLocked || !claim.strictOrdering) {
@@ -74,6 +91,9 @@ class JdbcOutboxRepository(
             .param("eventType", row.eventType)
             .param("payload", row.payload)
             .update()
+        if (notify.enabled) {
+            jdbc.sql("SELECT pg_notify(:channel, '')").param("channel", notify.channel).query { _, _ -> }.list()
+        }
         events.publishEvent(OutboxEventAppended(row))
     }
 
@@ -83,12 +103,10 @@ class JdbcOutboxRepository(
      * that dispatcher commits, so its successor stays ineligible meanwhile. A PENDING sibling
      * blocks even while it waits for its backoff; a DEAD one does not (poison policy: skip).
      */
-    private val claimSelect = buildString {
+    private val eligible = buildString {
         append(
             """
-            SELECT e.id, e.aggregate_id, e.aggregate_version, e.event_type, e.payload::text AS payload, e.attempts
-              FROM outbox_event e
-             WHERE e.status = 'PENDING'
+            e.status = 'PENDING'
                AND e.next_attempt_at <= now()
             """,
         )
@@ -105,6 +123,10 @@ class JdbcOutboxRepository(
         }
     }
 
+    private val claimSelect =
+        "SELECT e.id, e.aggregate_id, e.aggregate_version, e.event_type, e.payload::text AS payload, e.attempts " +
+            "FROM outbox_event e WHERE $eligible"
+
     private val lockClause = if (claim.skipLocked) "FOR UPDATE OF e SKIP LOCKED" else "FOR UPDATE OF e"
 
     override fun claimBatch(limit: Int): List<OutboxEvent> =
@@ -120,12 +142,13 @@ class JdbcOutboxRepository(
             .optional()
             .orElse(null)
 
-    override fun markPublished(eventId: UUID) {
+    override fun markPublished(eventIds: Collection<UUID>) {
+        if (eventIds.isEmpty()) return
         val updated = jdbc.sql(
-            "UPDATE outbox_event SET status = 'PUBLISHED', published_at = now() WHERE id = :id AND status = 'PENDING'",
-        ).param("id", eventId).update()
-        // We hold the row lock, so nobody else can have changed it. If this fires, the claim is broken.
-        check(updated == 1) { "Outbox event $eventId was not PENDING while claimed" }
+            "UPDATE outbox_event SET status = 'PUBLISHED', published_at = now() WHERE id IN (:ids) AND status = 'PENDING'",
+        ).param("ids", eventIds).update()
+        // We hold the row locks, so nobody else can have changed them. If this fires, the claim is broken.
+        check(updated == eventIds.size) { "Only $updated of ${eventIds.size} claimed outbox events were still PENDING" }
     }
 
     // clock_timestamp(), not now(): now() is the claim transaction's start, so after a slow
@@ -154,6 +177,85 @@ class JdbcOutboxRepository(
         ).param("id", eventId).param("attempts", attempts).param("error", error).update()
         check(updated == 1) { "Outbox event $eventId was not PENDING while claimed" }
     }
+
+    // --- claim model (b): leases, ADR-0007 ------------------------------------------------
+    // Each call is its own transaction, whatever the caller's (see OutboxLeases).
+
+    private fun lease(filter: String, limit: Int, lease: Duration, token: UUID, id: UUID?): List<OutboxEvent> =
+        jdbc.sql(
+            """
+            UPDATE outbox_event u
+               SET claimed_by = :token, claimed_until = clock_timestamp() + :leaseMs * interval '1 millisecond'
+              FROM (SELECT e.id FROM outbox_event e
+                     WHERE $eligible
+                       AND (e.claimed_until IS NULL OR e.claimed_until < clock_timestamp())
+                       $filter
+                     ORDER BY e.created_at, e.aggregate_version
+                     LIMIT :limit
+                     $lockClause) c
+             WHERE u.id = c.id
+            RETURNING u.id, u.aggregate_id, u.aggregate_version, u.event_type, u.payload::text AS payload, u.attempts, u.created_at
+            """,
+        )
+            .param("token", token).param("leaseMs", lease.toMillis()).param("limit", limit)
+            .apply { if (id != null) param("id", id) }
+            // RETURNING has no ORDER BY: restore send order (oldest first) here.
+            .query { rs, n -> mapEvent(rs, n) to rs.getObject("created_at", java.time.OffsetDateTime::class.java) }
+            .list()
+            .sortedBy { it.second }
+            .map { it.first }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    override fun leaseBatch(limit: Int, lease: Duration, token: UUID): List<OutboxEvent> =
+        lease("", limit, lease, token, id = null)
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    override fun leaseOne(eventId: UUID, lease: Duration, token: UUID): OutboxEvent? =
+        lease("AND e.id = :id", 1, lease, token, eventId).singleOrNull()
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    override fun markPublished(eventIds: Collection<UUID>, token: UUID): Int =
+        jdbc.sql(
+            """
+            UPDATE outbox_event SET status = 'PUBLISHED', published_at = now(), claimed_by = NULL, claimed_until = NULL
+             WHERE id IN (:ids) AND claimed_by = :token AND status = 'PENDING'
+            """,
+        ).param("ids", eventIds).param("token", token).update()
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    override fun markFailed(eventId: UUID, token: UUID, attempts: Int, retryAfter: Duration, error: String): Boolean =
+        jdbc.sql(
+            """
+            UPDATE outbox_event
+               SET attempts = :attempts, last_error = :error, claimed_by = NULL, claimed_until = NULL,
+                   next_attempt_at = clock_timestamp() + :delayMs * interval '1 millisecond'
+             WHERE id = :id AND claimed_by = :token AND status = 'PENDING'
+            """,
+        )
+            .param("id", eventId).param("token", token).param("attempts", attempts).param("error", error)
+            .param("delayMs", retryAfter.toMillis())
+            .update() == 1
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    override fun markDead(eventId: UUID, token: UUID, attempts: Int, error: String): Boolean =
+        jdbc.sql(
+            """
+            UPDATE outbox_event SET status = 'DEAD', attempts = :attempts, last_error = :error, claimed_by = NULL, claimed_until = NULL
+             WHERE id = :id AND claimed_by = :token AND status = 'PENDING'
+            """,
+        ).param("id", eventId).param("token", token).param("attempts", attempts).param("error", error).update() == 1
+
+    // --- retention ------------------------------------------------------------------------
+
+    override fun deletePublishedOlderThan(age: Duration, limit: Int): Int =
+        jdbc.sql(
+            """
+            DELETE FROM outbox_event WHERE id IN (
+                SELECT id FROM outbox_event
+                 WHERE status = 'PUBLISHED' AND published_at < now() - :ageMs * interval '1 millisecond'
+                 LIMIT :limit)
+            """,
+        ).param("ageMs", age.toMillis()).param("limit", limit).update()
 
     private fun mapEvent(rs: ResultSet, @Suppress("UNUSED_PARAMETER") rowNum: Int) = OutboxEvent(
         id = rs.getObject("id", UUID::class.java),

@@ -28,6 +28,24 @@ outbox:
     base-delay-ms: 100
     max-delay-ms: 30000
     max-attempts: 10
+  dispatch:
+    claim-model: lock        # lock = (a) ADR-0003 | lease = (b) ADR-0007
+    batch-mark: true         # one UPDATE per batch (findings #1); false only as a control (E14)
+    lease-ms: 30000          # (b) only: must cover a whole batch of sends
+  # S2 only: hand-delivery on the request thread (sync) or a bounded pool (async, E10b).
+  handoff:
+    mode: sync
+    threads: 2
+    queue-capacity: 100
+  # LISTEN/NOTIFY doorbell for the poller (E13). NOTIFY serialises commits: opt-in.
+  notify:
+    enabled: false
+  # Retention of PUBLISHED rows; PENDING and DEAD are never deleted.
+  cleanup:
+    enabled: false
+    retention: 1h
+    interval-ms: 60000
+    batch-size: 1000
   # Control experiments only (E5, E5b). Both must stay true for correct operation.
   claim:
     skip-locked: true

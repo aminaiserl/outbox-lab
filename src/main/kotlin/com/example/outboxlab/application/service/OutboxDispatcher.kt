@@ -7,6 +7,7 @@ import com.example.outboxlab.application.port.out.OutboxClaims
 import com.example.outboxlab.application.port.out.OutboxEvent
 import com.example.outboxlab.application.port.out.QueueMessage
 import org.slf4j.LoggerFactory
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
@@ -27,12 +28,18 @@ import java.util.UUID
  *   event: it holds at most one event per aggregate, so nothing can overtake its predecessor.
  * - A failed *mark* or *commit* propagates and rolls back the whole batch: everything sent in
  *   it stays `PENDING` and will be sent again (F5). At-least-once, by design.
+ *
+ * Successful sends are marked together, in one statement at the end of the batch (Phase 7,
+ * findings #1): same transaction, so the same all-or-nothing outcome as marking one by one,
+ * but one round trip instead of N.
  */
 @Service
+@ConditionalOnProperty(name = ["outbox.dispatch.claim-model"], havingValue = "lock", matchIfMissing = true)
 class OutboxDispatcher(
     private val outbox: OutboxClaims,
     private val queue: MessageQueue,
     private val retry: RetryPolicy,
+    private val props: DispatchProperties = DispatchProperties(),
 ) : DispatchOutbox {
 
     private val log = LoggerFactory.getLogger(javaClass)
@@ -41,20 +48,24 @@ class OutboxDispatcher(
     override fun dispatchBatch(limit: Int): DispatchResult {
         val claimed = outbox.claimBatch(limit)
         if (claimed.isEmpty()) return DispatchResult.EMPTY
-        val published = claimed.count(::attempt)
-        return DispatchResult(claimed.size, published, failed = claimed.size - published)
+        val sent = claimed.filter { attempt(it, markNow = !props.batchMark) }
+        if (props.batchMark && sent.isNotEmpty()) outbox.markPublished(sent.map { it.id })
+        return DispatchResult(claimed.size, sent.size, failed = claimed.size - sent.size)
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     override fun dispatchOne(eventId: UUID): Boolean {
         val event = outbox.claimOne(eventId) ?: return false
-        return attempt(event)
+        return attempt(event, markNow = true)
     }
 
-    /** Sends one claimed event and records the outcome on its row. True if sent. */
-    private fun attempt(event: OutboxEvent): Boolean {
+    /**
+     * Sends one claimed event; marks it PUBLISHED if [markNow] (else the caller marks the batch),
+     * records a failure on its row. True if sent.
+     */
+    private fun attempt(event: OutboxEvent, markNow: Boolean): Boolean {
         val error = send(event) ?: run {
-            outbox.markPublished(event.id)
+            if (markNow) outbox.markPublished(event.id)
             return true
         }
         val attempts = event.attempts + 1

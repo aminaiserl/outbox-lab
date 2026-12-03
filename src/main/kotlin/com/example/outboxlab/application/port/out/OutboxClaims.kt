@@ -19,7 +19,10 @@ interface OutboxClaims {
     /** Locks [eventId] if it is eligible right now; null if it is not (or someone else holds it). */
     fun claimOne(eventId: UUID): OutboxEvent?
 
-    fun markPublished(eventId: UUID)
+    /** Marks all [eventIds] PUBLISHED in one statement (one round trip per batch, findings #1). */
+    fun markPublished(eventIds: Collection<UUID>)
+
+    fun markPublished(eventId: UUID) = markPublished(listOf(eventId))
 
     /** Records a failed attempt; the event stays PENDING and becomes due again after [retryAfter]. */
     fun markFailed(eventId: UUID, attempts: Int, retryAfter: Duration, error: String)

@@ -3,6 +3,7 @@ package com.example.outboxlab.dispatch
 import com.example.outboxlab.TestcontainersConfiguration
 import com.example.outboxlab.adapter.out.persistence.ClaimProperties
 import com.example.outboxlab.adapter.out.persistence.JdbcOutboxRepository
+import com.example.outboxlab.adapter.out.persistence.NotifyProperties
 import com.example.outboxlab.application.port.`in`.CancelOrder
 import com.example.outboxlab.application.port.`in`.CancelOrderCommand
 import com.example.outboxlab.application.port.`in`.DispatchOutbox
@@ -154,7 +155,7 @@ class ClaimConcurrencyTest(
 
     // --- helpers -------------------------------------------------------------------------
 
-    private fun claims(props: ClaimProperties) = JdbcOutboxRepository(jdbc, json, props) { }
+    private fun claims(props: ClaimProperties) = JdbcOutboxRepository(jdbc, json, props, events = {}, notify = NotifyProperties())
 
     private fun place(): OrderId = placeOrder.place(PlaceOrderCommand("c", 100))
 

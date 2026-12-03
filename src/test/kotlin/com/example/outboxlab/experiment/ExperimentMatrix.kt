@@ -16,7 +16,7 @@ import java.util.UUID
  * of the numbers lives in `docs/findings.md`.
  *
  * Run all: `./gradlew experiment` (≈ 15 min). One: `./gradlew experiment --tests '*ExperimentMatrix.e7*'`.
- * E9 and the async half of E10 need Phase 7 (lease claim (b), async listener).
+ * E9, E10b and E13–E15 were added in Phase 7.
  */
 @Tag("experiment")
 @TestMethodOrder(MethodOrderer.MethodName::class)
@@ -277,7 +277,125 @@ class ExperimentMatrix {
         )
     }
 
+    // --- Phase 7 -----------------------------------------------------------------------------
+
+    @Test
+    fun e09_lock_vs_lease_under_slow_queue() = Report.run(
+        Experiment(
+            "E9", "Slow queue (300 ms/send), 8 dispatchers: claim model (a) lock vs (b) lease",
+            "(a) holds a connection for a whole batch of sends (10 × 300 ms = 3 s): 8 dispatchers + 4 writers " +
+                "exceed the pool of 10, so commands wait for connections (pool wait in seconds), but there are no " +
+                "duplicates. (b) holds none while sending: commands stay fast. With a 2 s lease shorter than the 3 s " +
+                "batch, the tail of each batch is re-leased and sent again: duplicates ≈ leases lost > 0. With a " +
+                "10 s lease: no duplicates. No ordering violations in any variant (re-sends are duplicates).",
+            listOf("events", "dup", "leases lost", "order viol", "lost", "cmd p50 ms", "cmd p99 ms", "pool wait max ms", "pool timeouts", "ev/s", "p99 ms", "drained"),
+        ),
+        listOf(
+            "(a) lock" to mapOf<String, String>(),
+            "(b) lease 2 s" to mapOf("outbox.dispatch.claim-model" to "lease", "outbox.dispatch.lease-ms" to "2000"),
+            "(b) lease 10 s" to mapOf("outbox.dispatch.claim-model" to "lease", "outbox.dispatch.lease-ms" to "10000"),
+        ).map { (label, claim) ->
+            Variant(
+                label, s1(100, dispatchers = 8) + ("outbox.polling.batch-size" to "10") + claim,
+                Load.Burst(100), writers = 4,
+                setup = { it.queue.inject(Fault.Slow(300)) },
+                drainTimeout = Duration.ofSeconds(90),
+            )
+        },
+    )
+
+    @Test
+    fun e10b_async_handoff() = Report.run(
+        Experiment(
+            "E10b", "Slow queue (20 ms/send), 12 writers: S2 sync vs async hand-off",
+            "Async removes the double hold: no pool timeouts, command latency back to S1's. Its 2 hand-off " +
+                "workers send at most ≈ 2 × 1/(20 ms + claim) events/s, below the writers' rate, so the 100-slot " +
+                "queue fills and hand-offs are dropped; the recovery poller (5 s) delivers those late. No loss.",
+            listOf("events", "lost", "cmd p50 ms", "cmd p99 ms", "cmd failed", "pool timeouts", "dropped", "listener share", "p50 ms", "p99 ms", "drained"),
+        ),
+        listOf(
+            Variant("S2 sync", s2(), Load.Burst(300), writers = 12, setup = ::slowQueue, drainTimeout = Duration.ofSeconds(60)),
+            Variant("S2 async (2 threads, queue 100)", s2() + ("outbox.handoff.mode" to "async"), Load.Burst(300), writers = 12, setup = ::slowQueue, drainTimeout = Duration.ofSeconds(60)),
+        ),
+    )
+
+    @Test
+    fun e13_notify_doorbell() = Report.run(
+        Experiment(
+            "E13", "LISTEN/NOTIFY doorbell: S1 (1 s) + notify vs S1 vs S2",
+            "The doorbell gives S1 S2-like latency (tens of ms instead of seconds) without lengthening the " +
+                "command by a claim: cmd latency stays at S1's plus one NOTIFY. Polls rise to roughly the commit " +
+                "rate (bursts of bells collapse into one drain).",
+            LATENCY_COLUMNS,
+        ),
+        listOf(
+            Variant("S1 1 s", s1(1000), STEADY),
+            Variant("S1 1 s + NOTIFY", s1(1000) + ("outbox.notify.enabled" to "true"), STEADY),
+            Variant("S2", s2(), STEADY),
+        ),
+    )
+
+    @Test
+    fun e14_batched_mark() = Report.run(
+        Experiment(
+            "E14", "Batched mark (findings #1): one UPDATE per event vs per batch",
+            "Per-batch marking removes N − 1 round trips per poll. Steady S1 (1 s): p50 falls from ≈ 1.4 s toward " +
+                "≈ 0.6 s (interval/2 + one short poll). Burst: one dispatcher's throughput rises well above the " +
+                "≈ 110 ev/s per-row ceiling, until the writers or the database become the limit.",
+            listOf("events", "ev/s", "p50 ms", "p99 ms", "max ms", "cmd p50 ms", "polls/s", "dup", "order viol", "drained"),
+        ),
+        listOf(false, true).flatMap { batched ->
+            val name = if (batched) "batched mark" else "per-row mark"
+            val props = s1(1000) + ("outbox.dispatch.batch-mark" to "$batched")
+            listOf(
+                Variant("$name, S1 1 s", props, STEADY),
+                Variant("$name, S1 100 ms", s1(100) + ("outbox.dispatch.batch-mark" to "$batched"), BURST, writers = 8),
+            )
+        },
+    )
+
+    @Test
+    fun e15_table_growth() = Report.run(
+        Experiment(
+            "E15", "Outbox table growth (F15): empty vs 300 000 published rows",
+            "The claim query only touches PENDING rows through partial indexes, so 300 000 PUBLISHED rows change " +
+                "nothing measurable: same p50/p99, same poll rate. (Growth costs disk and vacuum, not poll latency — " +
+                "cleanup is housekeeping, not a performance fix.)",
+            listOf("events", "p50 ms", "p99 ms", "max ms", "polls/s", "cmd p50 ms", "claim scan", "claim buffers", "drained"),
+        ),
+        listOf(
+            Variant("empty table", s1(100), STEADY, extras = ::claimPlan),
+            Variant("300 000 published rows", s1(100), STEADY, extras = ::claimPlan, setup = { lab ->
+                lab.jdbc.sql(
+                    """
+                    INSERT INTO outbox_event (id, aggregate_type, aggregate_id, aggregate_version, event_type, payload, status, published_at, created_at)
+                    SELECT gen_random_uuid(), 'Order', gen_random_uuid(), 1, 'OrderPlaced', '{"orderId":"x"}'::jsonb,
+                           'PUBLISHED', now() - interval '1 day', now() - interval '1 day'
+                      FROM generate_series(1, 300000)
+                    """,
+                ).update()
+                lab.jdbc.sql("ANALYZE outbox_event").update()
+            }),
+        ),
+    )
+
     private companion object {
+        /**
+         * E15: how the claim query's shape (eligibility minus strict ordering) reaches its rows,
+         * and how many pages it touches, with whatever the outbox holds after the run.
+         */
+        fun claimPlan(run: Run): Map<String, String> {
+            val plan = run.lab.jdbc.sql(
+                "EXPLAIN (ANALYZE, BUFFERS) SELECT e.id FROM outbox_event e WHERE e.status = 'PENDING' " +
+                    "AND e.next_attempt_at <= now() ORDER BY e.created_at, e.aggregate_version LIMIT 10",
+            ).query(String::class.java).list().joinToString("\n")
+            val scan = Regex("""(Index Only Scan|Index Scan|Bitmap Heap Scan|Bitmap Index Scan|Seq Scan)( using \S+)?""")
+                .find(plan)?.value ?: "?"
+            val buffers = Regex("""Buffers: shared hit=(\d+)(?: read=(\d+))?""").find(plan)
+                ?.let { (it.groupValues[1].toInt() + (it.groupValues[2].toIntOrNull() ?: 0)).toString() } ?: "0"
+            return mapOf("claim scan" to scan, "claim buffers" to buffers)
+        }
+
         // Sized for the lab machine (docs/findings.md, environment): its Dockerised PostgreSQL
         // saturates at ≈ 120–250 transactions/s, and an S2 order costs four. Steady load must
         // stay well below that, or every latency number measures queueing in the database.

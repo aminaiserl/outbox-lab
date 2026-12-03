@@ -32,7 +32,8 @@ import kotlin.test.assertFailsWith
  * is scheduled hourly, so it never runs on its own during a test; tests step it with
  * [PollingTrigger.runOnce]. That makes "who delivered it" deterministic.
  */
-@SpringBootTest(properties = ["outbox.strategy=s2", "outbox.polling.recovery-interval-ms=3600000"])
+// Long backoff: "not due yet" must not depend on how fast the machine is; tests make rows due explicitly.
+@SpringBootTest(properties = ["outbox.strategy=s2", "outbox.polling.recovery-interval-ms=3600000", "outbox.retry.base-delay-ms=60000", "outbox.retry.max-delay-ms=600000"])
 @Import(TestcontainersConfiguration::class)
 @DirtiesContext
 class S2DeliveryTest(

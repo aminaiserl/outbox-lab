@@ -100,6 +100,8 @@ object Runner {
 
     private fun execute(variant: Variant, lab: Lab): Run {
         variant.setup(lab)
+        // Rows a setup seeded (E15) were never sent to this consumer; draining must not wait for them.
+        val seeded = deliverable()
         val starts = ConcurrentHashMap<Pair<UUID, Long>, Long>()
         val useCase = ConcurrentLinkedQueue<Long>()
         val failed = AtomicInteger()
@@ -162,7 +164,7 @@ object Runner {
         timeline.shutdown()
         timeline.awaitTermination(10, TimeUnit.MINUTES)
 
-        val (drained, drainEnd) = awaitDrained(variant, lab)
+        val (drained, drainEnd) = awaitDrained(variant, lab, seeded)
         sampler.shutdownNow()
         return Run(
             variant, lab, loadStart, loadEnd, drainEnd, drained, starts, useCase.toList(), failed.get(),
@@ -181,7 +183,10 @@ object Runner {
      * S1/S2: nothing pending and every deliverable event received. S0 and `none` never empty the
      * outbox (nothing marks rows), so for them: the consumer has gone quiet for a second.
      */
-    private fun awaitDrained(variant: Variant, lab: Lab): Pair<Boolean, Long> {
+    private fun deliverable(): Int =
+        observer.sql("SELECT count(*) FROM outbox_event WHERE status <> 'DEAD'").query(Int::class.java).single()
+
+    private fun awaitDrained(variant: Variant, lab: Lab, seeded: Int): Pair<Boolean, Long> {
         val deadline = System.nanoTime() + variant.drainTimeout.toNanos()
         var lastCount = -1
         var quietSince = System.nanoTime()
@@ -189,8 +194,7 @@ object Runner {
             val received = lab.consumer.snapshot().distinctEventIds.size
             val done = when (variant.strategy) {
                 "s1", "s2" -> {
-                    val deliverable = observer.sql("SELECT count(*) FROM outbox_event WHERE status <> 'DEAD'").query(Int::class.java).single()
-                    backlog.read().pending == 0L && received >= deliverable
+                    backlog.read().pending == 0L && received >= deliverable() - seeded
                 }
                 else -> {
                     if (received != lastCount) { lastCount = received; quietSince = System.nanoTime() }
@@ -235,6 +239,8 @@ object Runner {
             "cmd failed" to "${run.failedCommands}",
             "polls/s" to (lab.poller?.let { "%.1f".format(it.polls() / runSeconds) } ?: "—"),
             "empty polls/s" to (lab.poller?.let { "%.1f".format(it.emptyPolls() / runSeconds) } ?: "—"),
+            "leases lost" to (lab.leaseDispatcher?.leasesLost()?.toString() ?: "—"),
+            "dropped" to (lab.listener?.dropped()?.toString() ?: "—"),
             "listener share" to if (listener != null && poller != null) pct(listener.toInt(), (listener + poller).toInt()) else "—",
             "pool wait max ms" to ms(acquire?.max(TimeUnit.MILLISECONDS)),
             "pool timeouts" to "%.0f".format(lab.counter("hikaricp.connections.timeout")),
